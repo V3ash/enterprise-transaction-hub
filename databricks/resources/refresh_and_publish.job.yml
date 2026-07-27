@@ -1,0 +1,48 @@
+resources:
+  jobs:
+    refresh_and_publish:
+      name: enterprise-transaction-hub-refresh-and-publish
+      description: Refresh the Lakeflow pipeline and project Gold read models to PostgreSQL.
+      max_concurrent_runs: 1
+      timeout_seconds: 7200
+      queue:
+        enabled: true
+      schedule:
+        quartz_cron_expression: "0 15 2 * * ?"
+        timezone_id: Africa/Johannesburg
+        pause_status: PAUSED
+      tasks:
+        - task_key: refresh_lakehouse
+          timeout_seconds: 5400
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.transaction_lakehouse.id}
+            full_refresh: false
+        - task_key: publish_serving_projection
+          depends_on:
+            - task_key: refresh_lakehouse
+          timeout_seconds: 1800
+          job_cluster_key: postgres_publisher
+          spark_python_task:
+            python_file: ../src/publish_to_postgres.py
+            parameters:
+              - --catalog
+              - ${var.catalog}
+              - --schema
+              - ${var.gold_schema}
+              - --connection
+              - ${var.postgres_jdbc_connection}
+              - --postgres-schema
+              - ${var.postgres_schema}
+      job_clusters:
+        - job_cluster_key: postgres_publisher
+          new_cluster:
+            spark_version: 18.1.x-scala2.13
+            node_type_id: ${var.publisher_node_type_id}
+            data_security_mode: USER_ISOLATION
+            autoscale:
+              min_workers: 1
+              max_workers: 4
+            spark_conf:
+              spark.sql.session.timeZone: UTC
+            custom_tags:
+              workload: postgres-serving-projection

@@ -1,0 +1,15 @@
+-- Execute as a Unity Catalog metastore administrator after uploading the
+-- PostgreSQL JDBC driver to the referenced managed Volume. Secrets are resolved
+-- by Databricks and are never exposed to the publishing job.
+CREATE CONNECTION IF NOT EXISTS {{ connection_name }} TYPE JDBC
+ENVIRONMENT (
+  java_dependencies '["/Volumes/{{ catalog }}/bronze/jdbc_drivers/postgresql-42.7.7.jar"]'
+)
+OPTIONS (
+  url 'jdbc:postgresql://{{ postgres_host }}:5432/{{ postgres_database }}?sslmode=verify-full',
+  user secret('{{ secret_scope }}', 'postgres-username'),
+  password secret('{{ secret_scope }}', 'postgres-password'),
+  externalOptionsAllowList 'dbtable,batchsize,isolationLevel,numPartitions'
+);
+
+GRANT USE CONNECTION ON CONNECTION {{ connection_name }} TO `{{ runtime_principal }}`;

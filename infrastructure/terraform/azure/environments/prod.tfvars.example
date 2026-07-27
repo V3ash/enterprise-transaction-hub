@@ -1,0 +1,17 @@
+environment             = "prod"
+location                = "southafricanorth"
+subscription_id         = "00000000-0000-0000-0000-000000000000"
+administrator_object_id = "00000000-0000-0000-0000-000000000000"
+databricks_runtime_principal = "00000000-0000-0000-0000-000000000000"
+
+# Use an immutable digest produced by the release workflow.
+api_image             = "acr.example.azurecr.io/query-api@sha256:replace-me"
+enable_vnet_ingress = true
+
+data_engineers_principal = "data-engineers-prod"
+api_readers_principal    = "transaction-api-prod"
+
+tags = {
+  cost-centre = "data-platform"
+  criticality = "tier-2"
+}

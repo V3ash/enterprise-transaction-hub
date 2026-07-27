@@ -1,0 +1,258 @@
+parameters:
+  - name: serviceConnection
+    type: string
+  - name: protectedEnvironment
+    type: string
+  - name: resourceGroupName
+    type: string
+  - name: location
+    type: string
+  - name: bicepVersion
+    type: string
+
+stages:
+  - stage: DeployDemo
+    displayName: Deploy lightweight interview demo
+    dependsOn: Validate
+    condition: |
+      and(
+        succeeded(),
+        ne(variables['Build.Reason'], 'PullRequest'),
+        eq(variables['Build.SourceBranch'], 'refs/heads/main')
+      )
+    jobs:
+      - deployment: DemoRelease
+        displayName: Deploy synthetic public API slice
+        environment: ${{ parameters.protectedEnvironment }}
+        timeoutInMinutes: 60
+        pool:
+          vmImage: ubuntu-24.04
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - download: none
+                - checkout: self
+                - download: current
+                  artifact: release-candidate
+                - task: AzureCLI@2
+                  displayName: Provision demo and publish immutable image
+                  inputs:
+                    azureSubscription: ${{ parameters.serviceConnection }}
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      set -euo pipefail
+
+                      release_dir="$(Pipeline.Workspace)/release-candidate"
+                      test "$(cat "${release_dir}/source-commit.txt")" = "$(Build.SourceVersion)"
+                      (cd "${release_dir}" && sha256sum --check query-api.tar.gz.sha256)
+
+                      az group show --name "${{ parameters.resourceGroupName }}" --output none || {
+                        echo "Create ${{ parameters.resourceGroupName }} and scope txhub-demo access to it before deploying." >&2
+                        exit 1
+                      }
+
+                      expires_on="$(date --utc --date='+7 days' +%F)"
+                      az group update \
+                        --name "${{ parameters.resourceGroupName }}" \
+                        --tags \
+                          application=enterprise-transaction-hub \
+                          environment=demo \
+                          data-classification=synthetic \
+                          managed-by=azure-devops \
+                          purpose=interview-demo \
+                          expires-on="${expires_on}" \
+                        --output none
+
+                      az bicep install --version "${{ parameters.bicepVersion }}"
+                      az bicep build \
+                        --file infrastructure/bicep/demo/foundation.bicep \
+                        --stdout >/dev/null
+                      az bicep build \
+                        --file infrastructure/bicep/demo/app.bicep \
+                        --stdout >/dev/null
+
+                      foundation_deployment="txhub-demo-foundation-$(Build.BuildId)"
+                      az deployment group validate \
+                        --name "${foundation_deployment}" \
+                        --resource-group "${{ parameters.resourceGroupName }}" \
+                        --template-file infrastructure/bicep/demo/foundation.bicep \
+                        --parameters \
+                          location="${{ parameters.location }}" \
+                          expiresOn="${expires_on}" \
+                        --output none
+                      az deployment group create \
+                        --name "${foundation_deployment}" \
+                        --resource-group "${{ parameters.resourceGroupName }}" \
+                        --template-file infrastructure/bicep/demo/foundation.bicep \
+                        --parameters \
+                          location="${{ parameters.location }}" \
+                          expiresOn="${expires_on}" \
+                        --output none
+
+                      registry_name="$(az deployment group show \
+                        --name "${foundation_deployment}" \
+                        --resource-group "${{ parameters.resourceGroupName }}" \
+                        --query properties.outputs.containerRegistryName.value \
+                        --output tsv)"
+                      login_server="$(az deployment group show \
+                        --name "${foundation_deployment}" \
+                        --resource-group "${{ parameters.resourceGroupName }}" \
+                        --query properties.outputs.containerRegistryLoginServer.value \
+                        --output tsv)"
+                      environment_name="$(az deployment group show \
+                        --name "${foundation_deployment}" \
+                        --resource-group "${{ parameters.resourceGroupName }}" \
+                        --query properties.outputs.containerAppsEnvironmentName.value \
+                        --output tsv)"
+                      pull_identity_name="$(az deployment group show \
+                        --name "${foundation_deployment}" \
+                        --resource-group "${{ parameters.resourceGroupName }}" \
+                        --query properties.outputs.imagePullIdentityName.value \
+                        --output tsv)"
+                      test -n "${registry_name}"
+                      test -n "${login_server}"
+                      test -n "${environment_name}"
+                      test -n "${pull_identity_name}"
+
+                      gzip --decompress --stdout "${release_dir}/query-api.tar.gz" | docker load
+                      az acr login --name "${registry_name}"
+                      tag="$(Build.SourceVersion)"
+                      docker tag "$(apiImageLocal)" "${login_server}/query-api:${tag}"
+                      docker push "${login_server}/query-api:${tag}"
+                      digest="$(az acr repository show \
+                        --name "${registry_name}" \
+                        --image "query-api:${tag}" \
+                        --query digest \
+                        --output tsv)"
+                      case "${digest}" in
+                        sha256:*) ;;
+                        *) echo "Registry did not return a sha256 digest: ${digest}" >&2; exit 1 ;;
+                      esac
+                      api_image="${login_server}/query-api@${digest}"
+
+                      app_deployment="txhub-demo-app-$(Build.BuildId)"
+                      az deployment group validate \
+                        --name "${app_deployment}" \
+                        --resource-group "${{ parameters.resourceGroupName }}" \
+                        --template-file infrastructure/bicep/demo/app.bicep \
+                        --parameters \
+                          location="${{ parameters.location }}" \
+                          expiresOn="${expires_on}" \
+                          apiImage="${api_image}" \
+                          containerRegistryName="${registry_name}" \
+                          containerAppsEnvironmentName="${environment_name}" \
+                          imagePullIdentityName="${pull_identity_name}" \
+                        --output none
+                      az deployment group create \
+                        --name "${app_deployment}" \
+                        --resource-group "${{ parameters.resourceGroupName }}" \
+                        --template-file infrastructure/bicep/demo/app.bicep \
+                        --parameters \
+                          location="${{ parameters.location }}" \
+                          expiresOn="${expires_on}" \
+                          apiImage="${api_image}" \
+                          containerRegistryName="${registry_name}" \
+                          containerAppsEnvironmentName="${environment_name}" \
+                          imagePullIdentityName="${pull_identity_name}" \
+                        --output none
+
+                      api_url="$(az deployment group show \
+                        --name "${app_deployment}" \
+                        --resource-group "${{ parameters.resourceGroupName }}" \
+                        --query properties.outputs.apiUrl.value \
+                        --output tsv)"
+                      swagger_url="$(az deployment group show \
+                        --name "${app_deployment}" \
+                        --resource-group "${{ parameters.resourceGroupName }}" \
+                        --query properties.outputs.swaggerUrl.value \
+                        --output tsv)"
+                      test -n "${api_url}"
+                      test -n "${swagger_url}"
+
+                      evidence_dir="$(Build.ArtifactStagingDirectory)/demo-evidence"
+                      mkdir -p "${evidence_dir}"
+                      printf '%s\n' "${api_url}" >"${evidence_dir}/api-url.txt"
+                      printf '%s\n' "${swagger_url}" >"${evidence_dir}/swagger-url.txt"
+                      printf '%s\n' "${api_image}" >"${evidence_dir}/api-image.txt"
+                      printf '%s\n' "${expires_on}" >"${evidence_dir}/expires-on.txt"
+                      printf '%s\n' "$(Build.SourceVersion)" >"${evidence_dir}/source-commit.txt"
+
+                      echo "Demo API: ${api_url}"
+                      echo "Swagger UI: ${swagger_url}"
+                      echo "Expiry tag: ${expires_on}"
+                - publish: $(Build.ArtifactStagingDirectory)/demo-evidence
+                  artifact: demo-evidence
+                  displayName: Publish demo endpoint evidence
+
+  - stage: VerifyDemo
+    displayName: Verify lightweight interview demo
+    dependsOn: DeployDemo
+    condition: succeeded()
+    jobs:
+      - job: Smoke
+        displayName: Exercise live synthetic transaction journey
+        pool:
+          vmImage: ubuntu-24.04
+        steps:
+          - checkout: none
+          - download: current
+            artifact: demo-evidence
+          - task: AzureCLI@2
+            displayName: Verify health, data, source aggregation, and image digest
+            inputs:
+              azureSubscription: ${{ parameters.serviceConnection }}
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                set -euo pipefail
+
+                evidence_dir="$(Pipeline.Workspace)/demo-evidence"
+                api_url="$(cat "${evidence_dir}/api-url.txt")"
+                expected_image="$(cat "${evidence_dir}/api-image.txt")"
+                expected_commit="$(cat "${evidence_dir}/source-commit.txt")"
+                test "${expected_commit}" = "$(Build.SourceVersion)"
+                case "${expected_image}" in
+                  *@sha256:*) ;;
+                  *) echo "Expected digest-pinned image, received: ${expected_image}" >&2; exit 1 ;;
+                esac
+
+                curl --fail --silent --show-error \
+                  --retry 30 --retry-all-errors --retry-delay 10 --max-time 20 \
+                  "${api_url}/health/ready" \
+                  >"${evidence_dir}/health.json"
+                curl --fail --silent --show-error \
+                  "${api_url}/api/v1/transactions?customer_id=customer-1001&page_size=100" \
+                  >"${evidence_dir}/customer-transactions.json"
+                curl --fail --silent --show-error \
+                  "${api_url}/api/v1/transactions/summary?group_by=source" \
+                  >"${evidence_dir}/source-summary.json"
+                curl --fail --silent --show-error \
+                  "${api_url}/api/v1/auth/me" \
+                  >"${evidence_dir}/auth-context.json"
+                curl --fail --silent --show-error \
+                  --output /dev/null \
+                  "${api_url}/docs"
+
+                test "$(jq --raw-output '.status' "${evidence_dir}/health.json")" = "ok"
+                test "$(jq --raw-output '.environment' "${evidence_dir}/health.json")" = "development"
+                test "$(jq --raw-output '.pagination.total_items' "${evidence_dir}/customer-transactions.json")" = "7"
+                test "$(jq --raw-output '.auth_mode' "${evidence_dir}/auth-context.json")" = "development"
+                test "$(jq --raw-output '[.buckets[].group] | unique | sort | join(",")' \
+                  "${evidence_dir}/source-summary.json")" = "source_a,source_b"
+
+                actual_image="$(az resource show \
+                  --resource-group "${{ parameters.resourceGroupName }}" \
+                  --resource-type Microsoft.App/containerApps \
+                  --name ca-txhub-demo \
+                  --api-version 2024-03-01 \
+                  --query "properties.template.containers[?name=='query-api'].image | [0]" \
+                  --output tsv)"
+                test "${actual_image}" = "${expected_image}"
+
+                echo "Verified API: ${api_url}"
+                echo "Verified image: ${actual_image}"
+          - publish: $(Pipeline.Workspace)/demo-evidence
+            artifact: verified-demo-evidence
+            displayName: Publish live demonstration evidence

@@ -1,0 +1,14 @@
+environment             = "dev"
+location                = "southafricanorth"
+subscription_id         = "00000000-0000-0000-0000-000000000000"
+administrator_object_id = "00000000-0000-0000-0000-000000000000"
+databricks_runtime_principal = "00000000-0000-0000-0000-000000000000"
+
+# Supply TF_VAR_postgres_admin_password through a secret store or CI environment.
+# Leave api_image empty for the first platform-only deployment, then redeploy by digest.
+api_image            = ""
+enable_vnet_ingress = true
+
+tags = {
+  cost-centre = "engineering-assessment"
+}

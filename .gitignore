@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+.venv/
+*.egg-info/
+
+# Environment and secrets
+.env
+*.tfvars
+!*.tfvars.example
+*.tfplan
+*.pem
+*.key
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+# Provider lock files are intentionally committed.
+crash.log
+
+# Databricks
+.databricks/
+.bundle/
+dist/
+build/
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

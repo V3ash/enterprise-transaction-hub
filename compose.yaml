@@ -1,0 +1,80 @@
+name: enterprise-transaction-hub
+
+services:
+  postgres:
+    image: ${TXHUB_POSTGRES_IMAGE:-postgres:16.14-bookworm@sha256:92620daddcd947f8d5ab5ba66e848702fe443d87fed30c4cea8e389fd78dfc55}
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-transactions}
+      POSTGRES_USER: ${POSTGRES_USER:-txhub}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-only-change-me}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks:
+      - backend
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+
+  migrate:
+    image: ${TXHUB_API_IMAGE:-enterprise-transaction-query-api:local}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      QUERY_API_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-txhub}:${POSTGRES_PASSWORD:-local-only-change-me}@postgres:5432/${POSTGRES_DB:-transactions}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - backend
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+
+  query-api:
+    image: ${TXHUB_API_IMAGE:-enterprise-transaction-query-api:local}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      QUERY_API_ENVIRONMENT: local
+      QUERY_API_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-txhub}:${POSTGRES_PASSWORD:-local-only-change-me}@postgres:5432/${POSTGRES_DB:-transactions}
+      QUERY_API_AUTO_CREATE_SCHEMA: "false"
+      QUERY_API_SEED_DEMO_DATA: "true"
+      QUERY_API_AUTH_MODE: development
+      QUERY_API_DOCS_ENABLED: "true"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:8080"
+    networks:
+      frontend:
+        gw_priority: 1
+      backend:
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  backend:
+    internal: true
+  frontend:
+    driver: bridge
+
+volumes:
+  postgres-data:

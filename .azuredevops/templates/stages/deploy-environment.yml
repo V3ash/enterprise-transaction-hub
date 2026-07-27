@@ -1,0 +1,426 @@
+parameters:
+  - name: environmentName
+    type: string
+  - name: enabled
+    type: boolean
+  - name: dependsOn
+    type: string
+  - name: variableGroup
+    type: string
+  - name: planServiceConnection
+    type: string
+  - name: applyServiceConnection
+    type: string
+  - name: protectedEnvironment
+    type: string
+  - name: privateAgentPool
+    type: string
+  - name: databricksTarget
+    type: string
+
+stages:
+  - stage: PlanFoundation_${{ parameters.environmentName }}
+    displayName: Plan ${{ parameters.environmentName }} foundation
+    dependsOn: ${{ parameters.dependsOn }}
+    condition: >-
+      and(
+        succeeded(),
+        ${{ eq(parameters.enabled, true) }},
+        or(
+          ne('${{ parameters.environmentName }}', 'prod'),
+          and(
+            eq(variables['Build.SourceBranch'], 'refs/heads/main'),
+            ne(variables['Build.Reason'], 'PullRequest')
+          )
+        )
+      )
+    variables:
+      - group: ${{ parameters.variableGroup }}
+    jobs:
+      - job: Plan
+        pool:
+          vmImage: ubuntu-24.04
+        steps:
+          - checkout: self
+          - bash: scripts/install_terraform.sh $(terraformVersion) $(Agent.TempDirectory)/terraform
+            displayName: Install Terraform
+          - task: AzureCLI@2
+            displayName: Create reviewed foundation plan
+            inputs:
+              azureSubscription: ${{ parameters.planServiceConnection }}
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                set -euo pipefail
+                cd infrastructure/terraform/azure
+                terraform init -input=false \
+                  -backend-config="resource_group_name=$(TF_BACKEND_RESOURCE_GROUP)" \
+                  -backend-config="storage_account_name=$(TF_BACKEND_STORAGE_ACCOUNT)" \
+                  -backend-config="container_name=$(TF_BACKEND_CONTAINER)" \
+                  -backend-config="key=txhub-${{ parameters.environmentName }}.tfstate" \
+                  -backend-config="use_azuread_auth=true"
+
+                current_image="$(terraform output -raw deployed_api_image 2>/dev/null || true)"
+                mkdir -p "$(Build.ArtifactStagingDirectory)/foundation-plan-${{ parameters.environmentName }}"
+                terraform plan -input=false -lock-timeout=5m \
+                  -var="environment=${{ parameters.environmentName }}" \
+                  -var="api_image=${current_image}" \
+                  -out="$(Build.ArtifactStagingDirectory)/foundation-plan-${{ parameters.environmentName }}/tfplan"
+                terraform show -no-color \
+                  "$(Build.ArtifactStagingDirectory)/foundation-plan-${{ parameters.environmentName }}/tfplan"
+                sha256sum "$(Build.ArtifactStagingDirectory)/foundation-plan-${{ parameters.environmentName }}/tfplan" \
+                  > "$(Build.ArtifactStagingDirectory)/foundation-plan-${{ parameters.environmentName }}/tfplan.sha256"
+                printf '%s\n' "$(Build.SourceVersion)" \
+                  > "$(Build.ArtifactStagingDirectory)/foundation-plan-${{ parameters.environmentName }}/source-commit.txt"
+            env:
+              TF_VAR_subscription_id: $(AZURE_SUBSCRIPTION_ID)
+              TF_VAR_administrator_object_id: $(ADMINISTRATOR_OBJECT_ID)
+              TF_VAR_databricks_runtime_principal: $(DATABRICKS_RUNTIME_SERVICE_PRINCIPAL_ID)
+              TF_VAR_postgres_admin_password: $(POSTGRES_ADMIN_PASSWORD)
+          - publish: $(Build.ArtifactStagingDirectory)/foundation-plan-${{ parameters.environmentName }}
+            artifact: foundation-plan-${{ parameters.environmentName }}
+            displayName: Publish sensitive plan artifact
+
+  - stage: ApplyFoundation_${{ parameters.environmentName }}
+    displayName: Apply ${{ parameters.environmentName }} foundation
+    dependsOn: PlanFoundation_${{ parameters.environmentName }}
+    variables:
+      - group: ${{ parameters.variableGroup }}
+    jobs:
+      - deployment: Apply
+        environment: ${{ parameters.protectedEnvironment }}-foundation
+        timeoutInMinutes: 180
+        pool:
+          vmImage: ubuntu-24.04
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - download: none
+                - checkout: self
+                - download: current
+                  artifact: foundation-plan-${{ parameters.environmentName }}
+                - bash: scripts/install_terraform.sh $(terraformVersion) $(Agent.TempDirectory)/terraform
+                  displayName: Install Terraform
+                - task: AzureCLI@2
+                  displayName: Verify and apply exact foundation plan
+                  inputs:
+                    azureSubscription: ${{ parameters.applyServiceConnection }}
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      set -euo pipefail
+                      plan_dir="$(Pipeline.Workspace)/foundation-plan-${{ parameters.environmentName }}"
+                      test "$(cat "${plan_dir}/source-commit.txt")" = "$(Build.SourceVersion)"
+                      (cd "${plan_dir}" && sha256sum --check tfplan.sha256)
+                      cd infrastructure/terraform/azure
+                      terraform init -input=false \
+                        -backend-config="resource_group_name=$(TF_BACKEND_RESOURCE_GROUP)" \
+                        -backend-config="storage_account_name=$(TF_BACKEND_STORAGE_ACCOUNT)" \
+                        -backend-config="container_name=$(TF_BACKEND_CONTAINER)" \
+                        -backend-config="key=txhub-${{ parameters.environmentName }}.tfstate" \
+                        -backend-config="use_azuread_auth=true"
+                      terraform apply -input=false -lock-timeout=5m "${plan_dir}/tfplan"
+
+  - stage: ValidateBundle_${{ parameters.environmentName }}
+    displayName: Validate ${{ parameters.environmentName }} Databricks bundle
+    dependsOn: ApplyFoundation_${{ parameters.environmentName }}
+    variables:
+      - group: ${{ parameters.variableGroup }}
+    jobs:
+      - job: Validate
+        pool:
+          vmImage: ubuntu-24.04
+        steps:
+          - checkout: self
+          - bash: scripts/install_terraform.sh $(terraformVersion) $(Agent.TempDirectory)/terraform
+            displayName: Install Terraform
+          - bash: scripts/install_databricks_cli.sh $(databricksCliVersion) $(Agent.TempDirectory)/databricks
+            displayName: Install Databricks CLI
+          - task: AzureCLI@2
+            displayName: Validate bundle against the provisioned workspace
+            inputs:
+              azureSubscription: ${{ parameters.planServiceConnection }}
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                set -euo pipefail
+                cd infrastructure/terraform/azure
+                terraform init -input=false \
+                  -backend-config="resource_group_name=$(TF_BACKEND_RESOURCE_GROUP)" \
+                  -backend-config="storage_account_name=$(TF_BACKEND_STORAGE_ACCOUNT)" \
+                  -backend-config="container_name=$(TF_BACKEND_CONTAINER)" \
+                  -backend-config="key=txhub-${{ parameters.environmentName }}.tfstate" \
+                  -backend-config="use_azuread_auth=true"
+                export DATABRICKS_HOST="$(terraform output -raw databricks_workspace_url)"
+                export DATABRICKS_AUTH_TYPE=azure-cli
+                catalog="$(terraform output -raw databricks_catalog)"
+                cd ../../../databricks
+                databricks bundle validate -t "${{ parameters.databricksTarget }}" \
+                  --var="catalog=${catalog}" \
+                  --var="runtime_service_principal_name=$(DATABRICKS_RUNTIME_SERVICE_PRINCIPAL_ID)"
+
+  - stage: PublishImage_${{ parameters.environmentName }}
+    displayName: Publish release image to ${{ parameters.environmentName }} ACR
+    dependsOn: ValidateBundle_${{ parameters.environmentName }}
+    variables:
+      - group: ${{ parameters.variableGroup }}
+    jobs:
+      - deployment: Publish
+        environment: ${{ parameters.protectedEnvironment }}-release
+        timeoutInMinutes: 90
+        pool:
+          vmImage: ubuntu-24.04
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - download: none
+                - checkout: self
+                - download: current
+                  artifact: release-candidate
+                - bash: scripts/install_terraform.sh $(terraformVersion) $(Agent.TempDirectory)/terraform
+                  displayName: Install Terraform
+                - task: AzureCLI@2
+                  displayName: Push the build-once image and record its digest
+                  inputs:
+                    azureSubscription: ${{ parameters.applyServiceConnection }}
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      set -euo pipefail
+                      release_dir="$(Pipeline.Workspace)/release-candidate"
+                      test "$(cat "${release_dir}/source-commit.txt")" = "$(Build.SourceVersion)"
+                      (cd "${release_dir}" && sha256sum --check query-api.tar.gz.sha256)
+
+                      cd infrastructure/terraform/azure
+                      terraform init -input=false \
+                        -backend-config="resource_group_name=$(TF_BACKEND_RESOURCE_GROUP)" \
+                        -backend-config="storage_account_name=$(TF_BACKEND_STORAGE_ACCOUNT)" \
+                        -backend-config="container_name=$(TF_BACKEND_CONTAINER)" \
+                        -backend-config="key=txhub-${{ parameters.environmentName }}.tfstate" \
+                        -backend-config="use_azuread_auth=true"
+                      login_server="$(terraform output -raw container_registry)"
+                      registry_name="${login_server%%.*}"
+                      az acr login --name "${registry_name}"
+                      gzip --decompress --stdout "${release_dir}/query-api.tar.gz" | docker load
+                      tag="$(Build.SourceVersion)"
+                      docker tag "$(apiImageLocal)" "${login_server}/query-api:${tag}"
+                      docker push "${login_server}/query-api:${tag}"
+                      digest="$(az acr repository show \
+                        --name "${registry_name}" \
+                        --image "query-api:${tag}" \
+                        --query digest --output tsv)"
+                      mkdir -p "$(Build.ArtifactStagingDirectory)/image-${{ parameters.environmentName }}"
+                      printf '%s/query-api@%s\n' "${login_server}" "${digest}" \
+                        > "$(Build.ArtifactStagingDirectory)/image-${{ parameters.environmentName }}/api-image.txt"
+                      printf '%s\n' "$(Build.SourceVersion)" \
+                        > "$(Build.ArtifactStagingDirectory)/image-${{ parameters.environmentName }}/source-commit.txt"
+                - publish: $(Build.ArtifactStagingDirectory)/image-${{ parameters.environmentName }}
+                  artifact: image-${{ parameters.environmentName }}
+
+  - stage: PlanRelease_${{ parameters.environmentName }}
+    displayName: Plan ${{ parameters.environmentName }} release
+    dependsOn: PublishImage_${{ parameters.environmentName }}
+    variables:
+      - group: ${{ parameters.variableGroup }}
+    jobs:
+      - job: Plan
+        pool:
+          vmImage: ubuntu-24.04
+        steps:
+          - checkout: self
+          - download: current
+            artifact: image-${{ parameters.environmentName }}
+          - bash: scripts/install_terraform.sh $(terraformVersion) $(Agent.TempDirectory)/terraform
+            displayName: Install Terraform
+          - task: AzureCLI@2
+            displayName: Create reviewed release plan
+            inputs:
+              azureSubscription: ${{ parameters.planServiceConnection }}
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                set -euo pipefail
+                image_dir="$(Pipeline.Workspace)/image-${{ parameters.environmentName }}"
+                test "$(cat "${image_dir}/source-commit.txt")" = "$(Build.SourceVersion)"
+                api_image="$(cat "${image_dir}/api-image.txt")"
+                cd infrastructure/terraform/azure
+                terraform init -input=false \
+                  -backend-config="resource_group_name=$(TF_BACKEND_RESOURCE_GROUP)" \
+                  -backend-config="storage_account_name=$(TF_BACKEND_STORAGE_ACCOUNT)" \
+                  -backend-config="container_name=$(TF_BACKEND_CONTAINER)" \
+                  -backend-config="key=txhub-${{ parameters.environmentName }}.tfstate" \
+                  -backend-config="use_azuread_auth=true"
+                mkdir -p "$(Build.ArtifactStagingDirectory)/release-plan-${{ parameters.environmentName }}"
+                terraform plan -input=false -lock-timeout=5m \
+                  -var="environment=${{ parameters.environmentName }}" \
+                  -var="api_image=${api_image}" \
+                  -out="$(Build.ArtifactStagingDirectory)/release-plan-${{ parameters.environmentName }}/tfplan"
+                terraform show -no-color \
+                  "$(Build.ArtifactStagingDirectory)/release-plan-${{ parameters.environmentName }}/tfplan"
+                sha256sum "$(Build.ArtifactStagingDirectory)/release-plan-${{ parameters.environmentName }}/tfplan" \
+                  > "$(Build.ArtifactStagingDirectory)/release-plan-${{ parameters.environmentName }}/tfplan.sha256"
+                printf '%s\n' "$(Build.SourceVersion)" \
+                  > "$(Build.ArtifactStagingDirectory)/release-plan-${{ parameters.environmentName }}/source-commit.txt"
+            env:
+              TF_VAR_subscription_id: $(AZURE_SUBSCRIPTION_ID)
+              TF_VAR_administrator_object_id: $(ADMINISTRATOR_OBJECT_ID)
+              TF_VAR_databricks_runtime_principal: $(DATABRICKS_RUNTIME_SERVICE_PRINCIPAL_ID)
+              TF_VAR_postgres_admin_password: $(POSTGRES_ADMIN_PASSWORD)
+          - publish: $(Build.ArtifactStagingDirectory)/release-plan-${{ parameters.environmentName }}
+            artifact: release-plan-${{ parameters.environmentName }}
+            displayName: Publish sensitive release plan
+
+  - stage: DeployRelease_${{ parameters.environmentName }}
+    displayName: Deploy ${{ parameters.environmentName }} release
+    dependsOn: PlanRelease_${{ parameters.environmentName }}
+    variables:
+      - group: ${{ parameters.variableGroup }}
+    jobs:
+      - deployment: Release
+        environment: ${{ parameters.protectedEnvironment }}-release
+        timeoutInMinutes: 180
+        pool:
+          name: ${{ parameters.privateAgentPool }}
+          demands:
+            - Agent.OS -equals Linux
+            - txhubToolchain -equals 2026.07.20
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - download: none
+                - checkout: self
+                - download: current
+                  artifact: release-plan-${{ parameters.environmentName }}
+                - bash: |
+                    python --version 2>&1 | grep --fixed-strings --line-regexp "Python $(pythonVersion)"
+                  displayName: Verify private-agent Python toolchain
+                - bash: scripts/install_terraform.sh $(terraformVersion) $(Agent.TempDirectory)/terraform
+                  displayName: Install Terraform
+                - bash: scripts/install_databricks_cli.sh $(databricksCliVersion) $(Agent.TempDirectory)/databricks
+                  displayName: Install Databricks CLI
+                - task: AzureCLI@2
+                  displayName: Apply release, migrate, and deploy Databricks assets
+                  inputs:
+                    azureSubscription: ${{ parameters.applyServiceConnection }}
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    addSpnToEnvironment: true
+                    inlineScript: |
+                      set -euo pipefail
+                      repo_root="${PWD}"
+                      plan_dir="$(Pipeline.Workspace)/release-plan-${{ parameters.environmentName }}"
+                      test "$(cat "${plan_dir}/source-commit.txt")" = "$(Build.SourceVersion)"
+                      (cd "${plan_dir}" && sha256sum --check tfplan.sha256)
+
+                      cd "${repo_root}/infrastructure/terraform/azure"
+                      terraform init -input=false \
+                        -backend-config="resource_group_name=$(TF_BACKEND_RESOURCE_GROUP)" \
+                        -backend-config="storage_account_name=$(TF_BACKEND_STORAGE_ACCOUNT)" \
+                        -backend-config="container_name=$(TF_BACKEND_CONTAINER)" \
+                        -backend-config="key=txhub-${{ parameters.environmentName }}.tfstate" \
+                        -backend-config="use_azuread_auth=true"
+
+                      key_vault="$(terraform output -raw key_vault_name)"
+                      migration_database_url="$(az keyvault secret show \
+                        --vault-name "${key_vault}" \
+                        --name migration-database-url \
+                        --query value --output tsv)"
+                      api_role_password="$(az keyvault secret show \
+                        --vault-name "${key_vault}" \
+                        --name query-api-database-password \
+                        --query value --output tsv)"
+                      publisher_role_password="$(az keyvault secret show \
+                        --vault-name "${key_vault}" \
+                        --name publisher-database-password \
+                        --query value --output tsv)"
+                      migration_venv="$(Agent.TempDirectory)/txhub-migration-venv"
+                      python -m venv "${migration_venv}"
+                      "${migration_venv}/bin/python" -m pip install \
+                        --disable-pip-version-check \
+                        --require-hashes \
+                        --requirement "${repo_root}/services/query-api/requirements.lock"
+                      export PYTHONPATH="${repo_root}/services/query-api/src"
+                      (
+                        cd "${repo_root}/services/query-api"
+                        QUERY_API_DATABASE_URL="${migration_database_url}" \
+                          "${migration_venv}/bin/python" -m alembic upgrade head
+                        QUERY_API_DATABASE_URL="${migration_database_url}" \
+                          "${migration_venv}/bin/python" -m alembic current \
+                          | grep --fixed-strings "(head)"
+                      )
+                      QUERY_API_DATABASE_URL="${migration_database_url}" \
+                        QUERY_API_ROLE_PASSWORD="${api_role_password}" \
+                        PUBLISHER_ROLE_PASSWORD="${publisher_role_password}" \
+                        "${migration_venv}/bin/python" "${repo_root}/scripts/apply_serving_schema.py"
+                      unset migration_database_url api_role_password publisher_role_password
+
+                      # Expand the database contract before the new single-revision image receives traffic.
+                      terraform apply -input=false -lock-timeout=5m "${plan_dir}/tfplan"
+
+                      export DATABRICKS_HOST="$(terraform output -raw databricks_workspace_url)"
+                      export DATABRICKS_AUTH_TYPE=azure-cli
+                      catalog="$(terraform output -raw databricks_catalog)"
+                      cd "${repo_root}/databricks"
+                      databricks bundle validate -t "${{ parameters.databricksTarget }}" \
+                        --var="catalog=${catalog}" \
+                        --var="runtime_service_principal_name=$(DATABRICKS_RUNTIME_SERVICE_PRINCIPAL_ID)"
+                      databricks bundle deploy -t "${{ parameters.databricksTarget }}" \
+                        --var="catalog=${catalog}" \
+                        --var="runtime_service_principal_name=$(DATABRICKS_RUNTIME_SERVICE_PRINCIPAL_ID)"
+
+  - stage: Verify_${{ parameters.environmentName }}
+    displayName: Verify ${{ parameters.environmentName }} release
+    dependsOn: DeployRelease_${{ parameters.environmentName }}
+    variables:
+      - group: ${{ parameters.variableGroup }}
+    jobs:
+      - job: Smoke
+        pool:
+          name: ${{ parameters.privateAgentPool }}
+          demands:
+            - Agent.OS -equals Linux
+            - txhubToolchain -equals 2026.07.20
+        steps:
+          - checkout: self
+          - bash: scripts/install_terraform.sh $(terraformVersion) $(Agent.TempDirectory)/terraform
+            displayName: Install Terraform
+          - task: AzureCLI@2
+            displayName: Verify health and deployed digest
+            inputs:
+              azureSubscription: ${{ parameters.applyServiceConnection }}
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                set -euo pipefail
+                cd infrastructure/terraform/azure
+                terraform init -input=false \
+                  -backend-config="resource_group_name=$(TF_BACKEND_RESOURCE_GROUP)" \
+                  -backend-config="storage_account_name=$(TF_BACKEND_STORAGE_ACCOUNT)" \
+                  -backend-config="container_name=$(TF_BACKEND_CONTAINER)" \
+                  -backend-config="key=txhub-${{ parameters.environmentName }}.tfstate" \
+                  -backend-config="use_azuread_auth=true"
+                fqdn="$(terraform output -raw api_fqdn)"
+                test -n "${fqdn}"
+                curl --fail --silent --show-error --retry 12 --retry-all-errors \
+                  --retry-delay 10 "https://${fqdn}/health/ready"
+                expected_image="$(terraform output -raw deployed_api_image)"
+                container_app_id="$(terraform output -raw container_app_id)"
+                test -n "${expected_image}"
+                test -n "${container_app_id}"
+                case "${expected_image}" in
+                  *@sha256:*) ;;
+                  *) echo "Expected a digest-pinned image, received: ${expected_image}" >&2; exit 1 ;;
+                esac
+                actual_image="$(az rest \
+                  --method get \
+                  --url "https://management.azure.com${container_app_id}?api-version=2025-07-01" \
+                  --query "properties.template.containers[?name=='query-api'].image | [0]" \
+                  --output tsv)"
+                test "${actual_image}" = "${expected_image}"
+                unauthorized_status="$(curl --silent --show-error \
+                  --output /dev/null --write-out '%{http_code}' \
+                  "https://${fqdn}/api/v1/transactions")"
+                test "${unauthorized_status}" = "401"

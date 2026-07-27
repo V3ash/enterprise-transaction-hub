@@ -1,0 +1,23 @@
+vulnerabilities:
+  - id: CVE-2026-12087
+    expired_at: 2026-08-20
+    statement: >-
+      Time-bounded exception for the pinned Debian Bookworm base image. Debian has no
+      fixed Bookworm package as of 2026-07-20; rebase or remove this exception before expiry.
+misconfigurations:
+  - id: AZU-0012
+    paths:
+      - infrastructure/terraform/azure/main.tf
+    expired_at: 2026-08-20
+    statement: >-
+      The assessment foundation leaves ADLS publicly addressable with RBAC and shared-key
+      access disabled so hosted bootstrap jobs can run. Replace this exception with private
+      endpoints, DNS, and network-approved agents before production promotion.
+  - id: AZU-0013
+    paths:
+      - infrastructure/terraform/azure/main.tf
+    expired_at: 2026-08-20
+    statement: >-
+      The assessment foundation leaves Key Vault publicly addressable with RBAC enabled so
+      hosted bootstrap jobs can run. Replace this exception with private endpoints, DNS, and
+      network-approved agents before production promotion.

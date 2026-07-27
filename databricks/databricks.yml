@@ -1,0 +1,76 @@
+bundle:
+  name: enterprise_transaction_hub_lakehouse
+  databricks_cli_version: ">= 0.268.0"
+
+include:
+  - resources/*.yml
+
+variables:
+  catalog:
+    description: Existing Unity Catalog catalog for lakehouse assets.
+    default: txhub_dev
+  bronze_schema:
+    description: Terraform-managed Bronze schema.
+    default: bronze
+  silver_schema:
+    description: Terraform-managed Silver schema.
+    default: silver
+  gold_schema:
+    description: Terraform-managed Gold schema.
+    default: gold
+  quarantine_schema:
+    description: Terraform-managed quarantine schema.
+    default: quarantine
+  source_a_path:
+    description: Volume path containing source-A JSON Lines files.
+    default: /Volumes/txhub_dev/bronze/source_a_landing/transactions
+  source_b_path:
+    description: Volume path containing source-B CSV files.
+    default: /Volumes/txhub_dev/bronze/source_b_landing/transactions
+  postgres_jdbc_connection:
+    description: Pre-provisioned Unity Catalog JDBC connection for PostgreSQL writes.
+    default: transaction_hub_postgres_jdbc
+  postgres_schema:
+    description: PostgreSQL schema containing serving ingest views.
+    default: serving
+  publisher_node_type_id:
+    description: Azure VM SKU for the short-lived projection publishing cluster.
+    default: Standard_D4ds_v5
+  runtime_service_principal_name:
+    description: Databricks account service-principal application ID used to run jobs.
+
+sync:
+  include:
+    - src/**
+    - sql/**
+
+targets:
+  dev:
+    default: true
+    mode: development
+    run_as:
+      service_principal_name: ${var.runtime_service_principal_name}
+    presets:
+      name_prefix: "[dev ${workspace.current_user.short_name}] "
+      tags:
+        environment: dev
+        system: enterprise-transaction-hub
+    variables:
+      catalog: txhub_dev
+      source_a_path: /Volumes/txhub_dev/bronze/source_a_landing/transactions
+      source_b_path: /Volumes/txhub_dev/bronze/source_b_landing/transactions
+      postgres_jdbc_connection: txhub_dev_postgres_jdbc
+
+  prod:
+    mode: production
+    run_as:
+      service_principal_name: ${var.runtime_service_principal_name}
+    presets:
+      tags:
+        environment: prod
+        system: enterprise-transaction-hub
+    variables:
+      catalog: txhub_prod
+      source_a_path: /Volumes/txhub_prod/bronze/source_a_landing/transactions
+      source_b_path: /Volumes/txhub_prod/bronze/source_b_landing/transactions
+      postgres_jdbc_connection: txhub_prod_postgres_jdbc

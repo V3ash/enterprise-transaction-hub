@@ -1,0 +1,13 @@
+-- Render the role name as a quoted PostgreSQL identifier. The migration owner
+-- retains base-table rights; Databricks can only insert through controlled views.
+GRANT USAGE ON SCHEMA serving TO "{{ databricks_publisher_role }}";
+GRANT SELECT, INSERT ON serving.transaction_ingest
+    TO "{{ databricks_publisher_role }}";
+GRANT SELECT, INSERT ON serving.customer_daily_spend_ingest
+    TO "{{ databricks_publisher_role }}";
+GRANT SELECT, INSERT ON serving.projection_status_ingest
+    TO "{{ databricks_publisher_role }}";
+
+REVOKE EXECUTE ON FUNCTION serving.merge_transaction() FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION serving.merge_customer_daily_spend() FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION serving.merge_projection_status() FROM PUBLIC;

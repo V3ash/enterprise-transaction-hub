@@ -1,0 +1,25 @@
+resources:
+  pipelines:
+    transaction_lakehouse:
+      name: enterprise-transaction-hub-lakehouse
+      catalog: ${var.catalog}
+      schema: ${var.bronze_schema}
+      serverless: true
+      continuous: false
+      channel: CURRENT
+      libraries:
+        - file:
+            path: ../src/pipeline.py
+      configuration:
+        transaction_hub.catalog: ${var.catalog}
+        transaction_hub.bronze_schema: ${var.bronze_schema}
+        transaction_hub.silver_schema: ${var.silver_schema}
+        transaction_hub.gold_schema: ${var.gold_schema}
+        transaction_hub.quarantine_schema: ${var.quarantine_schema}
+        transaction_hub.source_a_path: ${var.source_a_path}
+        transaction_hub.source_b_path: ${var.source_b_path}
+        spark.sql.session.timeZone: UTC
+        pipelines.metrics.flowTimeReporter.enabled: "true"
+      tags:
+        workload: transaction-aggregation
+        architecture: medallion

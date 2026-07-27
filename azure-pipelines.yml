@@ -1,0 +1,304 @@
+name: txhub_$(Date:yyyyMMdd).$(Rev:r)
+lockBehavior: sequential
+
+trigger:
+  branches:
+    include:
+      - main
+      - develop
+
+parameters:
+  - name: deployDevelopment
+    displayName: Deploy to the protected development environment
+    type: boolean
+    default: false
+  - name: deployProduction
+    displayName: Promote the same release artifact to production
+    type: boolean
+    default: false
+  - name: deployDemo
+    displayName: Deploy the lightweight public interview demo
+    type: boolean
+    default: false
+  - name: demoLocation
+    displayName: Azure region for the lightweight interview demo
+    type: string
+    default: southafricanorth
+
+variables:
+  pythonVersion: "3.12.13"
+  terraformVersion: "1.15.3"
+  databricksCliVersion: "0.299.1"
+  trivyVersion: "0.70.0"
+  bicepVersion: "v0.45.15"
+  apiImageLocal: txhub-query-api:$(Build.SourceVersion)
+  postgresImage: postgres:16.14-bookworm@sha256:92620daddcd947f8d5ab5ba66e848702fe443d87fed30c4cea8e389fd78dfc55
+
+stages:
+  - stage: Validate
+    displayName: Validate and build once
+    jobs:
+      - job: Api
+        displayName: API quality gates
+        pool:
+          vmImage: ubuntu-24.04
+        steps:
+          - checkout: self
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: $(pythonVersion)
+          - bash: |
+              python -m pip install --disable-pip-version-check \
+                --require-hashes \
+                --requirement services/query-api/requirements-dev.lock
+              ruff check services/query-api
+              pytest services/query-api/tests \
+                --cov=transaction_query_api \
+                --cov-report=term-missing \
+                --cov-report=xml:$(Common.TestResultsDirectory)/api-coverage.xml \
+                --junitxml=$(Common.TestResultsDirectory)/api-tests.xml
+            displayName: Lint and test API
+          - task: PublishTestResults@2
+            condition: always()
+            inputs:
+              testResultsFormat: JUnit
+              testResultsFiles: $(Common.TestResultsDirectory)/api-tests.xml
+              testRunTitle: Query API
+          - task: PublishCodeCoverageResults@2
+            condition: always()
+            inputs:
+              summaryFileLocation: $(Common.TestResultsDirectory)/api-coverage.xml
+
+      - job: Lakehouse
+        displayName: Lakehouse logic and contracts
+        pool:
+          vmImage: ubuntu-24.04
+        steps:
+          - checkout: self
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: $(pythonVersion)
+          - bash: |
+              python -m pip install --disable-pip-version-check \
+                --require-hashes \
+                --requirement databricks/requirements-dev.lock
+              ruff check databricks tests/pipeline scripts \
+                templates/source-adapter tests/source_adapter
+              pytest tests/pipeline tests/source_adapter \
+                --junitxml=$(Common.TestResultsDirectory)/pipeline-tests.xml
+            displayName: Lint and test transformation and source-adapter logic
+          - bash: |
+              set -euo pipefail
+              python -m pip install --disable-pip-version-check \
+                --require-hashes \
+                --requirement templates/source-adapter/requirements-build.lock
+              mkdir -p "$(Agent.TempDirectory)/source-adapter-wheel"
+              mkdir -p "$(Agent.TempDirectory)/source-adapter-install"
+              python -m pip wheel --no-build-isolation --no-deps \
+                --wheel-dir "$(Agent.TempDirectory)/source-adapter-wheel" \
+                templates/source-adapter
+              python -m pip install --no-deps \
+                --target "$(Agent.TempDirectory)/source-adapter-install" \
+                "$(Agent.TempDirectory)"/source-adapter-wheel/*.whl
+              PYTHONPATH="$(Agent.TempDirectory)/source-adapter-install" \
+                python -m transaction_source_adapter validate \
+                --manifest templates/source-adapter/source-manifest.example.json
+              test -x "$(Agent.TempDirectory)/source-adapter-install/bin/transaction-source-adapter"
+              PYTHONPATH="$(Agent.TempDirectory)/source-adapter-install" \
+                "$(Agent.TempDirectory)/source-adapter-install/bin/transaction-source-adapter" \
+                  --help
+            displayName: Build and smoke-test source-adapter package
+          - task: PublishTestResults@2
+            condition: always()
+            inputs:
+              testResultsFormat: JUnit
+              testResultsFiles: $(Common.TestResultsDirectory)/pipeline-tests.xml
+              testRunTitle: Databricks pipeline logic
+
+      - job: Infrastructure
+        displayName: Terraform validation and advisory policy scan
+        pool:
+          vmImage: ubuntu-24.04
+        steps:
+          - checkout: self
+          - bash: bash scripts/install_terraform.sh $(terraformVersion) $(Agent.TempDirectory)/terraform
+            displayName: Install checksum-verified Terraform
+          - bash: |
+              terraform fmt -check -recursive
+              terraform init -backend=false -input=false
+              terraform validate -no-color
+            workingDirectory: infrastructure/terraform/azure
+            displayName: Validate Azure infrastructure
+          - bash: |
+              set -euo pipefail
+              az bicep install --version "$(bicepVersion)"
+              az bicep build \
+                --file infrastructure/bicep/demo/foundation.bicep \
+                --stdout >/dev/null
+              az bicep build \
+                --file infrastructure/bicep/demo/app.bicep \
+                --stdout >/dev/null
+            displayName: Validate lightweight demo infrastructure
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: $(pythonVersion)
+          - bash: |
+              python -m pip install --disable-pip-version-check checkov==3.2.495
+              checkov --directory infrastructure/terraform/azure \
+                --framework terraform \
+                --compact \
+                --soft-fail
+            displayName: Report full enterprise infrastructure policy
+
+      - job: ReleaseArtifact
+        displayName: Build, scan, and package immutable image
+        dependsOn:
+          - Api
+          - Lakehouse
+          - Infrastructure
+        condition: succeeded()
+        pool:
+          vmImage: ubuntu-24.04
+        steps:
+          - checkout: self
+          - bash: |
+              docker build --pull --tag "$(apiImageLocal)" .
+            displayName: Build API image
+          - bash: |
+              set -euo pipefail
+              docker compose up --no-build --detach
+              for attempt in $(seq 1 30); do
+                if curl --fail --silent --show-error http://127.0.0.1:8080/health/ready; then
+                  exit 0
+                fi
+                sleep 2
+              done
+              docker compose ps
+              docker compose logs postgres migrate query-api
+              exit 1
+            displayName: Smoke test PostgreSQL and API image
+            env:
+              TXHUB_API_IMAGE: $(apiImageLocal)
+              TXHUB_POSTGRES_IMAGE: $(postgresImage)
+          - bash: |
+              docker compose down --volumes --remove-orphans
+            displayName: Clean up smoke-test services
+            condition: always()
+            env:
+              TXHUB_API_IMAGE: $(apiImageLocal)
+              TXHUB_POSTGRES_IMAGE: $(postgresImage)
+          - bash: |
+              set -euo pipefail
+              docker run --detach --rm \
+                --name txhub-demo-smoke \
+                --publish 127.0.0.1:18081:8080 \
+                --env QUERY_API_ENVIRONMENT=development \
+                --env QUERY_API_DATABASE_URL=sqlite:////app/data/query-api.db \
+                --env QUERY_API_AUTO_CREATE_SCHEMA=true \
+                --env QUERY_API_SEED_DEMO_DATA=true \
+                --env QUERY_API_AUTH_MODE=development \
+                --env QUERY_API_DOCS_ENABLED=true \
+                "$(apiImageLocal)"
+              for attempt in $(seq 1 30); do
+                if curl --fail --silent --show-error \
+                  http://127.0.0.1:18081/health/ready >/dev/null; then
+                  break
+                fi
+                sleep 2
+              done
+              transactions="$(curl --fail --silent --show-error \
+                'http://127.0.0.1:18081/api/v1/transactions?page_size=100')"
+              summary="$(curl --fail --silent --show-error \
+                'http://127.0.0.1:18081/api/v1/transactions/summary?group_by=source')"
+              test "$(jq --raw-output '.pagination.total_items' <<<"${transactions}")" = "10"
+              test "$(jq --raw-output '[.buckets[].group] | unique | sort | join(",")' \
+                <<<"${summary}")" = "source_a,source_b"
+            displayName: Smoke test exact lightweight demo mode
+          - bash: docker rm --force txhub-demo-smoke 2>/dev/null || true
+            displayName: Clean up lightweight demo smoke test
+            condition: always()
+          - bash: |
+              set -euo pipefail
+              az bicep install --version "$(bicepVersion)"
+              mkdir -p "$(Build.ArtifactStagingDirectory)/release/demo-arm"
+              az bicep build \
+                --file infrastructure/bicep/demo/foundation.bicep \
+                --outfile "$(Build.ArtifactStagingDirectory)/release/demo-arm/foundation.json"
+              az bicep build \
+                --file infrastructure/bicep/demo/app.bicep \
+                --outfile "$(Build.ArtifactStagingDirectory)/release/demo-arm/app.json"
+            displayName: Compile demo infrastructure for security scan
+          - bash: bash scripts/install_trivy.sh $(trivyVersion) $(Agent.TempDirectory)/trivy
+            displayName: Install checksum-verified Trivy
+          - bash: |
+              set -euo pipefail
+              mkdir -p "$(Build.ArtifactStagingDirectory)/release"
+              # Retain the complete report, including unfixed upstream findings.
+              trivy image --exit-code 0 --severity HIGH,CRITICAL \
+                --ignorefile .trivyignore.yaml \
+                --show-suppressed \
+                --format json \
+                --output "$(Build.ArtifactStagingDirectory)/release/vulnerabilities.json" \
+                "$(apiImageLocal)"
+              # Block release candidates when an actionable high/critical fix exists.
+              trivy image --exit-code 1 --severity HIGH,CRITICAL \
+                --ignore-unfixed \
+                --ignorefile .trivyignore.yaml "$(apiImageLocal)"
+              trivy image --format spdx-json \
+                --output "$(Build.ArtifactStagingDirectory)/release/sbom.spdx.json" \
+                "$(apiImageLocal)"
+              trivy config --exit-code 1 --severity HIGH,CRITICAL \
+                --ignorefile .trivyignore.yaml \
+                "$(Build.ArtifactStagingDirectory)/release/demo-arm"
+              trivy fs --exit-code 1 --severity HIGH,CRITICAL \
+                --scanners vuln,secret,misconfig \
+                --file-patterns "pip:.*requirements\\.lock" \
+                --file-patterns "pip:.*requirements-dev\\.lock" \
+                --file-patterns "pip:.*requirements-build\\.lock" \
+                --ignorefile .trivyignore.yaml .
+              docker save "$(apiImageLocal)" | gzip -9 > "$(Build.ArtifactStagingDirectory)/release/query-api.tar.gz"
+              (
+                cd "$(Build.ArtifactStagingDirectory)/release"
+                sha256sum query-api.tar.gz > query-api.tar.gz.sha256
+              )
+              printf '%s\n' "$(Build.SourceVersion)" \
+                > "$(Build.ArtifactStagingDirectory)/release/source-commit.txt"
+            displayName: Scan and package release candidate
+          - publish: $(Build.ArtifactStagingDirectory)/release
+            artifact: release-candidate
+            displayName: Publish restricted release artifact
+
+  - ${{ if or(parameters.deployDevelopment, parameters.deployProduction) }}:
+      - template: .azuredevops/templates/stages/deploy-environment.yml
+        parameters:
+          environmentName: dev
+          enabled: true
+          dependsOn: Validate
+          variableGroup: txhub-dev
+          planServiceConnection: txhub-dev-plan
+          applyServiceConnection: txhub-dev-apply
+          protectedEnvironment: txhub-dev
+          privateAgentPool: txhub-dev-private-agents
+          databricksTarget: dev
+
+  - ${{ if parameters.deployDemo }}:
+      - template: .azuredevops/templates/stages/deploy-demo.yml
+        parameters:
+          serviceConnection: txhub-demo
+          protectedEnvironment: txhub-demo
+          resourceGroupName: rg-txhub-demo
+          location: ${{ parameters.demoLocation }}
+          bicepVersion: $(bicepVersion)
+
+  - ${{ if parameters.deployProduction }}:
+      - template: .azuredevops/templates/stages/deploy-environment.yml
+        parameters:
+          environmentName: prod
+          enabled: true
+          dependsOn: Verify_dev
+          variableGroup: txhub-prod
+          planServiceConnection: txhub-prod-plan
+          applyServiceConnection: txhub-prod-apply
+          protectedEnvironment: txhub-prod
+          privateAgentPool: txhub-prod-private-agents
+          databricksTarget: prod

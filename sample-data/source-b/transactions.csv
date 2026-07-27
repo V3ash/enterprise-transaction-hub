@@ -1,0 +1,21 @@
+id,account_ref,customer_id,timestamp,signed_amount,currency,counterparty,merchant_category_code,narrative
+69b3bab1-ed00-5ec5-a976-5aba7d352e00,acct-001,cust-001,2026-07-20T04:43:00Z,-10.04,ZAR,City Coffee,5814,Card purchase
+f2cef0a6-7acf-569d-9021-6c0a2f45d90a,acct-002,cust-002,2026-07-20T01:43:00Z,-67.10,ZAR,Metro Rail,4111,Monthly commute
+8e091848-11ea-5b77-9f1c-13f1c95fe96a,acct-003,cust-003,2026-07-19T21:43:00Z,-143.75,ZAR,Power Utility,4900,Electricity account
+261211ec-250a-585c-8650-bbde739ee71b,acct-004,cust-004,2026-07-19T19:43:00Z,-80.88,ZAR,Fresh Market,5411,Weekly groceries
+10b83799-8780-56a7-8cd1-5a29a52258a7,acct-005,cust-005,2026-07-19T17:43:00Z,-35.80,ZAR,Fresh Market,5411,Weekly groceries
+89fb10ec-2fad-5c0c-9e0b-5508fdf889b4,acct-006,cust-001,2026-07-19T13:43:00Z,-8.35,ZAR,Metro Rail,4111,Monthly commute
+0f0b3ebc-b906-5756-a105-9bc92466dec8,acct-007,cust-002,2026-07-19T09:43:00Z,-53.67,ZAR,Metro Rail,4111,Monthly commute
+37f14223-9ff4-5c7b-9fe1-38fac28d9dff,acct-001,cust-003,2026-07-19T08:43:00Z,-30.32,ZAR,Metro Rail,4111,Monthly commute
+cb5a8e34-4dba-5710-8f06-c02d24e20231,acct-002,cust-004,2026-07-19T04:43:00Z,-45.25,ZAR,Power Utility,4900,Electricity account
+a70c99e8-704a-5801-bd1e-925fbce070a1,acct-003,cust-005,2026-07-19T00:43:00Z,-50.88,ZAR,Fresh Market,5411,Weekly groceries
+8ddb536a-9566-5c97-b905-bd05a52103e9,acct-004,cust-001,2026-07-18T21:43:00Z,-200.09,ZAR,Power Utility,4900,Electricity account
+c98fe45c-360d-58b3-88b6-f3c2871a669d,acct-005,cust-002,2026-07-18T20:43:00Z,-90.72,ZAR,Cloud Books,5942,Online purchase
+d48a1c7f-16aa-5ea6-b661-bfb9b3ce7395,acct-006,cust-003,2026-07-18T16:43:00Z,-100.25,ZAR,Fresh Market,5411,Weekly groceries
+f31dc7bd-ea82-582d-b1ca-eca2ec7e9ea7,acct-007,cust-004,2026-07-18T12:43:00Z,-66.19,ZAR,Corner Pharmacy,5912,Health purchase
+c44446dc-5660-5151-8b00-f732293f7947,acct-001,cust-005,2026-07-18T11:43:00Z,-64.07,ZAR,Fresh Market,5411,Weekly groceries
+511a502a-6389-530d-9cdb-2afb797b5382,acct-002,cust-001,2026-07-18T08:43:00Z,-10.45,ZAR,City Coffee,5814,Card purchase
+e65e51d3-833e-5c7b-8025-a5b6fa23fa07,acct-003,cust-002,2026-07-18T03:43:00Z,-13.08,ZAR,Cloud Books,5942,Online purchase
+b2cca7a7-9dd9-5f69-8375-68b24278a782,acct-004,cust-003,2026-07-18T01:43:00Z,-65.49,ZAR,Corner Pharmacy,5912,Health purchase
+8cf35045-42c0-597f-bf87-2664176628dd,acct-005,cust-004,2026-07-17T21:43:00Z,-7.06,ZAR,City Coffee,5814,Card purchase
+500129ea-80ba-5eb2-8924-697b32dc9948,acct-006,cust-005,2026-07-17T19:43:00Z,-63.64,ZAR,Metro Rail,4111,Monthly commute

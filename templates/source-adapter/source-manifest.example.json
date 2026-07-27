@@ -1,0 +1,83 @@
+{
+  "manifest_version": 1,
+  "adapter": {
+    "id": "sample_core_banking",
+    "source_system": "sample_core_banking",
+    "owners": {
+      "business": "payments-product-owner",
+      "database": "core-banking-dba",
+      "data": "transaction-data-owner",
+      "devops": "transaction-platform-team"
+    },
+    "change_ref": "CHG-REPLACE-ME"
+  },
+  "source": {
+    "engine": "sqlite",
+    "connection_env": "TXHUB_SOURCE_DATABASE_PATH",
+    "approved_object": "approved_transactions_v1",
+    "source_timezone": "Africa/Johannesburg",
+    "classification": "confidential"
+  },
+  "extraction": {
+    "mode": "watermark",
+    "watermark_column": "updated_at",
+    "tie_breaker_column": "transaction_id",
+    "initial_cursor": {
+      "changed_at": "1970-01-01T00:00:00Z",
+      "tie_breaker": ""
+    },
+    "batch_size": 500,
+    "query_timeout_seconds": 30,
+    "delete_semantics": "No hard deletes; each correction advances updated_at and becomes a new content-addressed observation event"
+  },
+  "contract": {
+    "source_schema_version": 1,
+    "canonical_schema_version": 1,
+    "event_type": "transaction.observed",
+    "field_map": {
+      "source_transaction_id": "transaction_id",
+      "customer_id": "customer_id",
+      "account_id": "account_id",
+      "occurred_at": "transaction_at",
+      "posted_at": "posted_at",
+      "amount": "amount",
+      "currency": "currency",
+      "direction": "direction",
+      "description": "description",
+      "merchant_name": "merchant_name",
+      "merchant_category_code": "merchant_category_code",
+      "correlation_id": "correlation_id"
+    },
+    "raw_columns": [
+      "transaction_id",
+      "customer_id",
+      "account_id",
+      "transaction_at",
+      "posted_at",
+      "updated_at",
+      "amount",
+      "currency",
+      "direction",
+      "description",
+      "merchant_name",
+      "merchant_category_code",
+      "correlation_id"
+    ],
+    "preserve_approved_raw_fields": true
+  },
+  "delivery": {
+    "transport": "immutable_jsonl",
+    "landing_path_env": "TXHUB_SOURCE_LANDING_PATH",
+    "checkpoint_path_env": "TXHUB_SOURCE_CHECKPOINT_PATH",
+    "partition_key": "customer_id"
+  },
+  "controls": {
+    "freshness_slo_minutes": 15,
+    "max_rejected_percent": 0.5,
+    "expected_max_records_per_run": 100000,
+    "runbook_ref": "RUNBOOK-REPLACE-ME"
+  },
+  "activation": {
+    "enabled": false
+  }
+}
