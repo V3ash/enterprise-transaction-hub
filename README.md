@@ -1,10 +1,27 @@
 # Enterprise Transaction Hub
 
-Production-grade reference implementation for the **Transaction Aggregation API** brief. The
-solution normalizes transactions from two different mock file contracts, applies deterministic
-categorization and deduplication, builds governed lakehouse outputs, projects an API read model
-to PostgreSQL, and exposes it through a secure FastAPI service. Azure infrastructure,
-Databricks assets, and controlled promotion are defined as code for Azure DevOps.
+**From fragmented transaction feeds to one trusted API, delivered with production-minded
+DevOps.**
+
+I built this as a production-grade reference implementation around a simple business problem:
+transactions arrive from different systems in different formats, but the people and services
+using that data need one consistent, reliable view.
+
+I wanted this submission to show more than a working endpoint. I approached it as I would a
+real delivery: understand the outcome, govern the data, expose a focused backend API, automate
+the quality controls, and make every release traceable. The result is a Python transaction hub
+that:
+
+- ingests two mock source contracts: Source A as JSON Lines and Source B as CSV;
+- normalizes, validates, categorizes, and deduplicates transactions with source lineage;
+- builds governed Bronze, Silver, quarantine, and Gold data products in Databricks;
+- publishes a rebuildable PostgreSQL read model through a secure FastAPI service; and
+- defines the Azure infrastructure and controlled Azure DevOps delivery path as code.
+
+> **Deployment status:** the local API, Docker, Compose, and automated test paths are runnable
+> without cloud credentials. Azure, Databricks, and enterprise release assets are provided and
+> testable, but I do not claim that a live production landing zone has been deployed or
+> certified.
 
 ## Submission profile
 
@@ -14,6 +31,56 @@ Databricks assets, and controlled promotion are defined as code for Azure DevOps
 | Programming language | Python 3.12.13 (plus SQL, Terraform HCL, and YAML) |
 | Area | Backend |
 | Engineering focus | Cloud data platform, Azure/Databricks integration, DevOps, security, and operability |
+
+## The journey: from a business ask to an operated service
+
+```mermaid
+flowchart LR
+    B["Business outcome\nOne trusted transaction view"] --> S["Source contracts\nJSON Lines + CSV"]
+    S --> D["Governed data product\nBronze -> Silver -> Gold"]
+    D --> R["Serving model\nPostgreSQL"]
+    R --> A["Transaction API\nFastAPI"]
+    A --> O["Operate and improve\nHealth, freshness, logs"]
+    C["Azure DevOps"] --> Q["Test, scan, package"]
+    Q --> P["Plan, approve, promote"]
+    P --> O
+```
+
+The story I would tell a business stakeholder, database team, or engineering panel is:
+
+1. **The business defines the outcome:** one trusted view of customer transactions.
+2. **The data contract defines trust:** both source formats are mapped into one canonical model,
+   with lineage, validation, quarantine, deterministic categories, and deduplication.
+3. **The backend makes the data useful:** FastAPI provides secure search, transaction detail,
+   category views, grouped summaries, health checks, and a documented OpenAPI contract.
+4. **DevOps builds the delivery runway:** pull requests prove quality; immutable release
+   candidates move through planned, approved, and observable deployments.
+5. **People retain control:** the pipeline automates repeatable work, while protected
+   Environments keep development and production promotion deliberate and auditable.
+
+## DevOps at a glance
+
+I treated DevOps as part of the solution from the start, not as a final deployment task.
+`azure-pipelines.yml` expresses the path from a code change to a controlled release:
+
+```text
+Commit / pull request
+  -> lint and automated tests
+  -> security and infrastructure scans
+  -> build once and smoke-test the container
+  -> generate the SBOM and immutable release artifacts
+  -> create a checksum-bound Terraform plan
+  -> require a protected Environment approval
+  -> migrate, deploy, and verify development
+  -> promote the same image digest to production
+```
+
+An ordinary CI or pull-request run provisions nothing. Deployment is opt-in, workload identity
+avoids stored Azure credentials, infrastructure plans are tied to the source commit, database
+migrations run separately, and the same container image digest is promoted between
+environments. Trivy HIGH/CRITICAL findings are enforced; Checkov is currently advisory. The
+detailed service connections, agent pools, variables, approvals, and first-run sequence are in
+the [Azure DevOps setup guide](docs/azure-devops-setup.md).
 
 ## Architecture
 
@@ -44,7 +111,7 @@ now provides the onboarding manifest and local extraction core; it is not deploy
 Lakeflow until a real source completes the approval and canary process in the
 [source onboarding guide](docs/source-onboarding.md).
 
-## What is implemented
+## What I built
 
 - Two source contracts: JSON Lines and CSV, with generated synthetic fixtures and preserved
   source lineage.
@@ -200,10 +267,16 @@ strategy is in
 
 ## Deploy with Azure DevOps
 
-The checked-in `azure-pipelines.yml` targets **Azure Repos/Azure Pipelines** and implements
-an isolated interview demo plus enterprise `dev` and `prod`. Every deployment parameter defaults
-to `false`, so an ordinary CI or PR run validates, tests, scans, builds, and packages without
-provisioning Azure resources.
+This is where the engineering becomes a controlled delivery. The checked-in
+`azure-pipelines.yml` targets **Azure Repos and Azure Pipelines** and supports an isolated
+interview demo plus enterprise `dev` and `prod` paths. It validates the API and lakehouse logic,
+checks Terraform and Bicep, builds and smoke-tests the container, scans it with Trivy, creates
+an SPDX SBOM, and publishes a checksum-bound release candidate.
+
+Every deployment parameter defaults to `false`, so an ordinary CI or pull-request run tests and
+packages the solution without provisioning Azure resources. A deployment happens only when a
+reviewer deliberately selects a path and the required service connection, protected
+Environment, approval, and agent controls are present.
 
 ### Lightweight interview demo
 
